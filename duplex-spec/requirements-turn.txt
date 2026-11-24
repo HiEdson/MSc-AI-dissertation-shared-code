@@ -1,0 +1,6 @@
+# Extra dependencies for the turn-embedding experiment (scripts/turn/, src/turn_embed/).
+# Install on top of requirements.txt (+ torch for your CUDA build, see README Setup).
+transformers>=4.56
+sentence-transformers>=5.1
+huggingface_hub
+# already in requirements.txt: numpy, scikit-learn, librosa, soundfile, moshi
