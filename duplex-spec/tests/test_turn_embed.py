@@ -163,3 +163,26 @@ def test_pipeline_smoke(tmp_path):
                          check=True, env=env, capture_output=True, text=True)
     out = json.loads((work / "results" / "pause.json").read_text())
     assert [r["name"] for r in out] == ["va_off0", "va_off2"], res.stdout
+
+
+def test_mimi_decode_va_with_fake_decoder():
+    torch = pytest.importorskip("torch")
+    from turn_embed.activity import mimi_decode_va
+
+    class FakeMimi:
+        sample_rate = 24000
+
+        def decode(self, codes):                     # loud where cb0 != 0, quiet elsewhere
+            hop = 1920
+            loud = (codes[0, 0] != 0).float().repeat_interleave(hop)
+            t = torch.arange(len(loud)) / 24000.0
+            pcm = 0.3 * loud * torch.sin(2 * torch.pi * 200 * t) + 1e-4 * torch.randn(len(loud))
+            return pcm[None, None]
+
+    tok = np.zeros((2, 8, 600), np.int64)
+    tok[0, 0, 100:200] = 5          # L speaks frames 100-199
+    tok[1, 0, 300:350] = 7          # R speaks frames 300-349
+    va = mimi_decode_va(tok, FakeMimi(), device="cpu", chunk=250)
+    assert va.shape == (2, 600)
+    assert va[0, 101:199].all() and not va[0, 210:].any() and not va[0, :95].any()
+    assert va[1, 301:349].all() and not va[1, :295].any()

@@ -10,8 +10,10 @@
         --candor-root "/path/to/Candor dataset" \
         --handoff-labels handoff_labels_eval/ --out work/
 
---va-source energy (default) needs the CANDOR audio; --va-source tokens needs only the
-downloaded tokens/ (noisier, the dissertation's cb0 heuristic).
+--va-source energy (default) needs the CANDOR audio. Without it, use --va-source mimi:
+it decodes the downloaded tokens/ back to audio with Mimi (GPU recommended) and runs the
+same energy VAD. --va-source tokens (the dissertation's cb0 heuristic) is kept only for
+comparison: it badly over-detects speech.
 
 Writes work/va/<conv>.npy (bool [2,T]), work/events/<conv>.jsonl, and
 work/events/_summary_<split>.json.
@@ -26,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from turn_embed.activity import energy_va, smooth_va, token_va  # noqa: E402
+from turn_embed.activity import energy_va, mimi_decode_va, smooth_va, token_va  # noqa: E402
 from turn_embed.candor_io import load_audio, load_manifest  # noqa: E402
 from turn_embed.events import EventConfig, extract_events, summarize  # noqa: E402
 
@@ -45,7 +47,8 @@ def main():
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--split", required=True, help="train | eval (stored on every event)")
     ap.add_argument("--candor-root", type=Path, default=None)
-    ap.add_argument("--va-source", choices=["energy", "tokens"], default="energy")
+    ap.add_argument("--va-source", choices=["energy", "mimi", "tokens"], default="energy")
+    ap.add_argument("--device", default="cuda", help="for --va-source mimi")
     ap.add_argument("--margin-db", type=float, default=15.0)
     ap.add_argument("--handoff-labels", type=Path, default=None,
                     help="dissertation transcript handoff labels dir (optional)")
@@ -54,7 +57,12 @@ def main():
     args = ap.parse_args()
 
     if args.va_source == "energy" and args.candor_root is None:
-        sys.exit("--va-source energy needs --candor-root (or use --va-source tokens)")
+        sys.exit("--va-source energy needs --candor-root (or use --va-source mimi)")
+    mimi = None
+    if args.va_source == "mimi":
+        from moshi.models import loaders
+        mimi = loaders.CheckpointInfo.from_hf_repo(loaders.DEFAULT_REPO).get_mimi(
+            device=args.device)
     cfg = EventConfig()
     (args.out / "va").mkdir(parents=True, exist_ok=True)
     (args.out / "events").mkdir(parents=True, exist_ok=True)
@@ -66,6 +74,9 @@ def main():
             if args.va_source == "energy":
                 va = energy_va(load_audio(args.candor_root, cid, sr=16000), 16000,
                                margin_db=args.margin_db)
+            elif args.va_source == "mimi":
+                va = mimi_decode_va(np.load(resolve(meta["token_path"], args.manifest)),
+                                    mimi, device=args.device, margin_db=args.margin_db)
             else:
                 va = token_va(np.load(resolve(meta["token_path"], args.manifest)))
         except Exception as e:  # noqa: BLE001
@@ -73,6 +84,9 @@ def main():
             continue
         va = smooth_va(va)
         np.save(args.out / "va" / f"{cid}.npy", va)
+        if va.mean() > 0.7:
+            print(f"[warn] {cid}: speech detected in {va.mean():.0%} of frames per channel — "
+                  f"the VAD is probably over-detecting (raise --margin-db, or use another --va-source)")
         ho = tk = None
         if args.handoff_labels is not None:
             lab = args.handoff_labels / f"{cid}.npz"

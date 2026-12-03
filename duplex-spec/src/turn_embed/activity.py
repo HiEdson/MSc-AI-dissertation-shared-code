@@ -90,3 +90,27 @@ def smooth_va(va: np.ndarray, fill_gap: int = 1, min_burst: int = 2) -> np.ndarr
 def segments(va_ch: np.ndarray) -> list[tuple[int, int]]:
     """Active segments [(start, end_exclusive)] of one channel."""
     return [(s, e) for v, s, e in _runs(va_ch) if v]
+
+
+def mimi_decode_va(tokens: np.ndarray, mimi, device: str = "cuda", chunk: int = 250,
+                   margin_db: float = 15.0) -> np.ndarray:
+    """Decode each channel's Mimi tokens back to 24 kHz audio, then run energy_va on it.
+
+    Much more reliable than token_va (Mimi uses many different cb0 tokens for silence and
+    background noise), and needs only the tokens/ — not the original CANDOR audio.
+    Decoding is chunked (chunk frames = 20 s); seams only cost a few ms of audio.
+    tokens: [2, Q, T]. mimi: a loaded moshi MimiModel. Returns bool [2, T].
+    """
+    import torch
+    sr = int(mimi.sample_rate)
+    hop = int(round(sr / FRAME_RATE))
+    T = tokens.shape[2]
+    wav = np.zeros((2, T * hop), np.float32)
+    with torch.no_grad():
+        for ch in range(2):
+            for s in range(0, T, chunk):
+                codes = torch.from_numpy(tokens[ch:ch + 1, :, s:s + chunk]).long().to(device)
+                pcm = mimi.decode(codes)[0, 0].float().cpu().numpy()
+                n = min(len(pcm), (min(T, s + chunk) - s) * hop)
+                wav[ch, s * hop:s * hop + n] = pcm[:n]
+    return energy_va(wav, sr, margin_db=margin_db)
