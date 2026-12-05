@@ -223,3 +223,62 @@ def test_sequence_model_smoke(tmp_path):
     assert res.returncode == 0, res.stderr[-2000:]
     out = json.loads((work / "results" / "seq_pause.json").read_text())
     assert [r["win"] for r in out] == [1, 6] and all(0 <= r["auc"] <= 1 for r in out)
+
+
+# ------------------------------------------------------------------ VAP
+def test_vap_states_and_swap():
+    from turn_embed.vap import HORIZON, SWAP, TABLE, encode_states, event_scores
+    T = 100
+    va = np.zeros((2, T), bool)
+    va[0, :40] = True                  # A talks until frame 40
+    va[1, 45:] = True                  # B from frame 45
+    lab = encode_states(va)
+    assert (lab[T - HORIZON:] == -1).all() and (lab[: T - HORIZON] >= 0).all()
+    # at t=10: A active in all 4 bins (frames 11..35), B silent
+    assert TABLE[lab[10], 0].all() and not TABLE[lab[10], 1].any()
+    # at t=39: A silent in all bins, B active in the later bins
+    assert not TABLE[lab[39], 0].any() and TABLE[lab[39], 1, 2:].all()
+    assert (SWAP[SWAP] == np.arange(256)).all()
+    assert (TABLE[SWAP][:, 0] == TABLE[:, 1]).all()
+    # a distribution putting all mass on "B takes over" scores 1 when A=ch0, 0 when A=ch1
+    p = np.zeros((2, 256)); p[:, lab[39]] = 1
+    s = event_scores(p, np.array([0, 1]))
+    assert s["future"][0] == 1.0 and s["future"][1] == 0.0
+
+
+def test_vap_smoke(tmp_path):
+    pytest.importorskip("torch")
+    pytest.importorskip("sklearn")
+    from turn_embed.events import EventConfig, extract_events
+    rng = np.random.default_rng(3)
+    work, cache = tmp_path / "work", tmp_path / "cache"
+    for d in (work / "va", work / "events", cache):
+        d.mkdir(parents=True)
+    for c in range(10):
+        T = 1200
+        va = np.zeros((2, T), bool)
+        t, spk = 0, 0
+        while t < T - 100:
+            n = int(rng.integers(15, 60))
+            va[spk, t:t + n] = True
+            t += n + int(rng.integers(3, 12))
+            if rng.random() < 0.5:
+                spk = 1 - spk
+        cid = f"conv{c:02d}"
+        np.save(work / "va" / f"{cid}.npy", va)
+        np.save(cache / f"{cid}.npy", rng.standard_normal((2, 8, T)).astype(np.float16))
+        with (work / "events" / f"{cid}.jsonl").open("w") as f:
+            for e in extract_events(va, EventConfig(), cid):
+                e.split = "train" if c < 7 else "eval"
+                f.write(json.dumps(e.to_dict()) + "\n")
+    env = {"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"}
+    res = subprocess.run([sys.executable, str(ROOT / "scripts/turn/05_vap.py"),
+                          "--work", str(work), "--cache-dir", str(cache), "--manifests", "",
+                          "--device", "cpu", "--epochs", "2", "--batch", "4", "--chunk", "100",
+                          "--hidden", "16", "--offsets", "0", "--n-boot", "20"],
+                         env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-3000:]
+    out = json.loads((work / "results" / "vap.json").read_text())
+    assert {r["task"] for r in out} <= {"pause", "overlap"} and len(out) in (3, 6)
+    assert {r["readout"] for r in out} == {"zero-shot now", "zero-shot future", "probe on 256-state dist."}
+    assert (work / "vap" / "vap_seed0.pt").exists()

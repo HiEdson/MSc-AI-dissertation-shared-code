@@ -34,57 +34,12 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from turn_embed.candor_io import load_manifest, read_events  # noqa: E402
+from turn_embed.candor_io import read_events  # noqa: E402
 from turn_embed.probe import bootstrap_auc  # noqa: E402
+from turn_embed.seqdata import (Store, cache_latents, default_cache_dir,  # noqa: E402
+                                load_manifests)
 
 TASKS = {"pause": ("shift", "hold"), "overlap": ("interruption", "backchannel")}
-
-
-# ------------------------------------------------------------------ data
-def cache_latents(conv_ids, manifests, cache_dir: Path, device: str):
-    """Make sure cache_dir/<conv>.npy ([2, 512, T] float16) exists for every conversation."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    todo = [c for c in conv_ids if not (cache_dir / f"{c}.npy").exists()]
-    if not todo:
-        return
-    from turn_embed.mimi import latents_from_tokens, load_mimi
-    mimi = load_mimi(device)
-    for i, cid in enumerate(todo):
-        meta = manifests.get(cid)
-        if meta is None:
-            print(f"[skip] {cid}: not in any manifest"); continue
-        tok = np.load(Path(meta["_dir"]) / Path(meta["token_path"]).name)
-        z = latents_from_tokens(tok, mimi, device).astype(np.float16)
-        np.save(cache_dir / f"{cid}.npy", z)
-        print(f"[cache {i + 1}/{len(todo)}] {cid}: latents {z.shape}")
-
-
-class Store:
-    """Per-conversation frame features [T, 2, D+1] (latent + activity), role-ordered on read."""
-
-    def __init__(self, conv_ids, cache_dir: Path, va_dir: Path):
-        self.x = {}
-        for cid in conv_ids:
-            p = cache_dir / f"{cid}.npy"
-            if not p.exists():
-                continue
-            z = np.load(p)                                         # [2, D, T] f16
-            va = np.load(va_dir / f"{cid}.npy").astype(np.float16)  # [2, T]
-            T = min(z.shape[2], va.shape[1])
-            f = np.concatenate([z[:, :, :T], va[:, None, :T]], axis=1)   # [2, D+1, T]
-            self.x[cid] = np.ascontiguousarray(f.transpose(2, 0, 1))     # [T, 2, D+1]
-        self.dim = 2 * next(iter(self.x.values())).shape[2] if self.x else 0
-
-    def windows(self, items, win: int) -> np.ndarray:
-        """items: list of (conv, end_frame, A). Returns [N, win, 2*(D+1)] float32, zero-padded."""
-        out = np.zeros((len(items), win, self.dim), np.float32)
-        for i, (cid, f, A) in enumerate(items):
-            x = self.x[cid]
-            f = min(f, len(x) - 1)
-            lo = max(0, f - win + 1)
-            w = x[lo:f + 1][:, [A, 1 - A], :].reshape(f + 1 - lo, -1)   # A first, then B
-            out[i, win - len(w):] = w
-        return out
 
 
 # ------------------------------------------------------------------ model
@@ -175,8 +130,7 @@ def main():
     args = ap.parse_args()
     from sklearn.metrics import balanced_accuracy_score, roc_auc_score
 
-    cache_dir = args.cache_dir or (Path("/content/mimi_cache") if Path("/content").is_dir()
-                                   else args.work / "mimi_cache")
+    cache_dir = args.cache_dir or default_cache_dir(args.work)
     pos, neg = TASKS[args.task]
     events = []                                           # (conv, frame, A, label, split)
     for evf in sorted((args.work / "events").glob("*.jsonl")):
@@ -187,12 +141,7 @@ def main():
                 events.append((evf.stem, int(e["frame"]), int(e["speaker"]),
                                int(e["label"] == pos), e["split"]))
     conv_ids = sorted({e[0] for e in events})
-    manifests = {}
-    for m in args.manifests.split(","):
-        if m and Path(m).exists():
-            for cid, row in load_manifest(Path(m)).items():
-                row["_dir"] = str(Path(m).parent)
-                manifests[cid] = row
+    manifests = load_manifests(args.manifests)
     cache_latents(conv_ids, manifests, cache_dir, args.device)
     store = Store(conv_ids, cache_dir, args.work / "va")
     events = [e for e in events if e[0] in store.x]
