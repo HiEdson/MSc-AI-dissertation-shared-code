@@ -48,8 +48,8 @@ def embed(name, wavs16, device, layer):
         return hs[layer][:, -20:].mean(1).float().cpu().numpy()
     if name == "mimi":
         import librosa
-        from moshi.models import loaders
-        mimi = loaders.CheckpointInfo.from_hf_repo(loaders.DEFAULT_REPO).get_mimi(device=device)
+        from turn_embed.mimi import load_mimi
+        mimi = load_mimi(device)
         out = []
         with torch.no_grad():
             for w in wavs16:

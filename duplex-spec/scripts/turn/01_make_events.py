@@ -60,9 +60,8 @@ def main():
         sys.exit("--va-source energy needs --candor-root (or use --va-source mimi)")
     mimi = None
     if args.va_source == "mimi":
-        from moshi.models import loaders
-        mimi = loaders.CheckpointInfo.from_hf_repo(loaders.DEFAULT_REPO).get_mimi(
-            device=args.device)
+        from turn_embed.mimi import load_mimi
+        mimi = load_mimi(args.device)
     cfg = EventConfig()
     (args.out / "va").mkdir(parents=True, exist_ok=True)
     (args.out / "events").mkdir(parents=True, exist_ok=True)

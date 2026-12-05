@@ -142,25 +142,10 @@ def encode_prosody(events, conv: ConvData, offset: int, win_s: float = 1.6, **_)
 # ------------------------------------------------------------------ mimi latents
 def _mimi_latents(conv: ConvData, device: str) -> np.ndarray:
     """[2, 512, T] dequantised Mimi latent per channel from the cached tokens."""
-    if "mimi" in conv.cache:
-        return conv.cache["mimi"]
-    import torch
-    from moshi.models import loaders
-    if "mimi_model" not in _MODELS:
-        ckpt = loaders.CheckpointInfo.from_hf_repo(loaders.DEFAULT_REPO)
-        _MODELS["mimi_model"] = ckpt.get_mimi(device=device)
-    mimi = _MODELS["mimi_model"]
-    tokens = np.load(conv.tokens_path)                   # [2, Q, T]
-    lat = []
-    with torch.no_grad():
-        for ch in range(2):
-            codes = torch.from_numpy(tokens[ch][None]).long().to(device)   # [1, Q, T]
-            dec = getattr(mimi, "decode_latent", None)
-            z = dec(codes) if dec is not None else mimi.quantizer.decode(codes)
-            lat.append(z[0].float().cpu().numpy())
-    out = np.stack(lat)
-    conv.cache["mimi"] = out
-    return out
+    if "mimi" not in conv.cache:
+        from .mimi import latents_from_tokens, load_mimi
+        conv.cache["mimi"] = latents_from_tokens(np.load(conv.tokens_path), load_mimi(device), device)
+    return conv.cache["mimi"]
 
 
 def encode_mimi(events, conv: ConvData, offset: int, device: str = "cuda",

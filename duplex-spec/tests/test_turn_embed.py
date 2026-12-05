@@ -186,3 +186,40 @@ def test_mimi_decode_va_with_fake_decoder():
     assert va.shape == (2, 600)
     assert va[0, 101:199].all() and not va[0, 210:].any() and not va[0, :95].any()
     assert va[1, 301:349].all() and not va[1, :295].any()
+
+
+def test_sequence_model_smoke(tmp_path):
+    pytest.importorskip("torch")
+    pytest.importorskip("sklearn")
+    from turn_embed.events import EventConfig, extract_events
+    rng = np.random.default_rng(2)
+    work = tmp_path / "work"
+    cache = tmp_path / "cache"
+    for d in (work / "va", work / "events", cache):
+        d.mkdir(parents=True)
+    for c in range(10):
+        T = 1500
+        va = np.zeros((2, T), bool)
+        t, spk = 0, 0
+        while t < T - 100:
+            n = int(rng.integers(15, 60))
+            va[spk, t:t + n] = True
+            t += n + int(rng.integers(3, 12))
+            if rng.random() < 0.5:
+                spk = 1 - spk
+        cid = f"conv{c:02d}"
+        np.save(work / "va" / f"{cid}.npy", va)
+        np.save(cache / f"{cid}.npy", rng.standard_normal((2, 16, T)).astype(np.float16))
+        with (work / "events" / f"{cid}.jsonl").open("w") as f:
+            for e in extract_events(va, EventConfig(), cid):
+                e.split = "train" if c < 7 else "eval"
+                f.write(json.dumps(e.to_dict()) + "\n")
+    env = {"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"}
+    res = subprocess.run([sys.executable, str(ROOT / "scripts/turn/04_sequence_model.py"),
+                          "--work", str(work), "--cache-dir", str(cache), "--manifests", "",
+                          "--device", "cpu", "--task", "pause", "--wins", "1,6",
+                          "--seeds", "0", "--epochs", "2", "--n-boot", "20"],
+                         env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-2000:]
+    out = json.loads((work / "results" / "seq_pause.json").read_text())
+    assert [r["win"] for r in out] == [1, 6] and all(0 <= r["auc"] <= 1 for r in out)

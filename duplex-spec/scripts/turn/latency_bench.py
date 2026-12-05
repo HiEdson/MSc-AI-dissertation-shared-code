@@ -57,9 +57,8 @@ def main():
                 with torch.no_grad():
                     m(x, output_hidden_states=True)
         elif enc == "mimi_stream":
-            from moshi.models import loaders
-            mimi = loaders.CheckpointInfo.from_hf_repo(loaders.DEFAULT_REPO).get_mimi(
-                device=args.device)
+            from turn_embed.mimi import load_mimi
+            mimi = load_mimi(args.device)
             frame = torch.zeros(1, 1, 1920, device=args.device)
             ctx = mimi.streaming(1); ctx.__enter__()
             def fn():
